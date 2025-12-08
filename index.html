@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Photorealistic Earth Experience</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: white; font-family: sans-serif; pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">Loading Assets...</div>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- Configuration ---
+        const CONFIG = {
+            rotationSpeedEarth: 0.0005,
+            rotationSpeedClouds: 0.0007,
+            sunPosition: new THREE.Vector3(5, 3, 5),
+            assets: {
+                day: './TextureMaps/2k_earth_daymap.jpg',
+                night: './TextureMaps/2k_earth_nightmap.jpg',
+                normal: './TextureMaps/2k_earth_normal_map.jpg',
+                specular: './TextureMaps/2k_earth_specular_map.jpg',
+                clouds: './TextureMaps/2k_earth_clouds.jpg',
+                galaxy: './TextureMaps/2k_stars_milky_way.jpg'
+            }
+        };
+
+        // --- Globals ---
+        let scene, camera, renderer, controls;
+        let earthMesh, cloudsMesh;
+        let uniforms;
+
+        function init() {
+            // 1. Setup Scene
+            scene = new THREE.Scene();
+
+            // 2. Setup Camera
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 4.5); // Optimal viewing distance
+
+            // 3. Setup Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            // Tone mapping for better dynamic range
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.0;
+            document.body.appendChild(renderer.domElement);
+
+            // 4. Controls
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.enablePan = false;
+            controls.minDistance = 1.5;
+            controls.maxDistance = 10;
+
+            // 5. Lighting (Helper lights + Sun for logic)
+            // The shader handles the Earth lighting, but we add these for standard materials (clouds)
+            const sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+            sunLight.position.copy(CONFIG.sunPosition);
+            scene.add(sunLight);
+
+            const ambientLight = new THREE.AmbientLight(0x404040, 0.1);
+            scene.add(ambientLight);
+
+            // 6. Loading Manager
+            const manager = new THREE.LoadingManager();
+            manager.onLoad = () => {
+                const loadingEl = document.getElementById('loading');
+                if (loadingEl) loadingEl.style.display = 'none';
+                animate();
+            };
+            const loader = new THREE.TextureLoader(manager);
+
+            // --- BUILD THE SCENE ---
+
+            // A. The Universe (Skybox)
+            loader.load(CONFIG.assets.galaxy, (texture) => {
+                texture.colorSpace = THREE.SRGBColorSpace;
+                const geometry = new THREE.SphereGeometry(500, 64, 64);
+                const material = new THREE.MeshBasicMaterial({
+                    map: texture,
+                    side: THREE.BackSide
+                });
+                scene.add(new THREE.Mesh(geometry, material));
+            });
+
+            // B. The Stars (Foreground Points)
+            const starGeo = new THREE.BufferGeometry();
+            const starCount = 1500;
+            const starPos = new Float32Array(starCount * 3);
+            for(let i=0; i<starCount*3; i+=3) {
+                const r = 10 + Math.random() * 80; // Radius 10 to 90
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+                starPos[i] = r * Math.sin(phi) * Math.cos(theta);
+                starPos[i+1] = r * Math.sin(phi) * Math.sin(theta);
+                starPos[i+2] = r * Math.cos(phi);
+            }
+            starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+            const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.7 });
+            scene.add(new THREE.Points(starGeo, starMat));
+
+            // C. The Earth (Custom Shader)
+            const earthGeo = new THREE.SphereGeometry(1, 64, 64);
+
+            // Load Textures
+            const texDay = loader.load(CONFIG.assets.day);
+            const texNight = loader.load(CONFIG.assets.night);
+            const texNormal = loader.load(CONFIG.assets.normal);
+            const texSpecular = loader.load(CONFIG.assets.specular);
+
+            texDay.colorSpace = THREE.SRGBColorSpace;
+            texNight.colorSpace = THREE.SRGBColorSpace;
+            // Normal and Specular should be Linear (default)
+
+            uniforms = {
+                uDay: { value: texDay },
+                uNight: { value: texNight },
+                uNormal: { value: texNormal },
+                uSpecular: { value: texSpecular },
+                uSunDirection: { value: CONFIG.sunPosition.clone().normalize() }
+            };
+
+            const earthMat = new THREE.ShaderMaterial({
+                uniforms: uniforms,
+                vertexShader: `
+                    varying vec2 vUv;
+                    varying vec3 vNormal;
+                    varying vec3 vWorldPosition;
+
+                    void main() {
+                        vUv = uv;
+                        // World Space Normal
+                        vNormal = normalize(mat3(modelMatrix) * normal);
+                        // World Space Position
+                        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+                        vWorldPosition = worldPos.xyz;
+
+                        gl_Position = projectionMatrix * viewMatrix * worldPos;
+                    }
+                `,
+                fragmentShader: `
+                    uniform sampler2D uDay;
+                    uniform sampler2D uNight;
+                    uniform sampler2D uNormal;
+                    uniform sampler2D uSpecular;
+                    uniform vec3 uSunDirection;
+
+                    varying vec2 vUv;
+                    varying vec3 vNormal;
+                    varying vec3 vWorldPosition;
+
+                    // Function to perturb normal based on normal map (TBN derivation)
+                    vec3 perturbNormal(vec3 n, vec3 v, vec2 texCoord) {
+                        vec3 q0 = dFdx(v);
+                        vec3 q1 = dFdy(v);
+                        vec2 st0 = dFdx(texCoord);
+                        vec2 st1 = dFdy(texCoord);
+
+                        vec3 S = normalize(q0 * st1.t - q1 * st0.t);
+                        vec3 T = normalize(-q0 * st1.s + q1 * st0.s);
+                        vec3 N = normalize(n);
+
+                        vec3 mapN = texture2D(uNormal, texCoord).xyz * 2.0 - 1.0;
+                        mat3 tbn = mat3(S, T, N);
+                        return normalize(tbn * mapN);
+                    }
+
+                    void main() {
+                        vec3 viewDir = normalize(cameraPosition - vWorldPosition);
+
+                        // 1. Calculate Perturbed Normal (Surface Detail)
+                        // vWorldPosition is used to compute derivatives for the TBN matrix
+                        vec3 normal = perturbNormal(vNormal, -viewDir, vUv);
+
+                        // 2. Lighting Setup
+                        vec3 sunDir = normalize(uSunDirection);
+                        float dotProduct = dot(normal, sunDir);
+
+                        // 3. Day/Night Mixing Factor
+                        // Smoothstep creates a soft terminator line
+                        float mixFactor = smoothstep(-0.2, 0.2, dotProduct);
+
+                        // 4. Sample Textures
+                        vec3 dayColor = texture2D(uDay, vUv).rgb;
+                        vec3 nightColor = texture2D(uNight, vUv).rgb;
+                        float specularMask = texture2D(uSpecular, vUv).r;
+
+                        // 5. Specular Highlight (Blinn-Phong)
+                        // Only visible on the day side
+                        vec3 halfVector = normalize(sunDir + viewDir);
+                        float NdotH = max(0.0, dot(normal, halfVector));
+                        float specularIntensity = pow(NdotH, 32.0); // Shininess
+
+                        // Specular is masked by the map (oceans only) and the day factor
+                        vec3 specular = vec3(1.0) * specularIntensity * specularMask * mixFactor;
+
+                        // 6. Final Color Combination
+                        // Night lights show up on the dark side (1.0 - mixFactor)
+                        // We apply a slight falloff to night lights so they aren't fully bright at the terminator
+                        float nightIntensity = 1.0 - smoothstep(-0.2, 0.1, dotProduct);
+
+                        vec3 finalColor = mix(nightColor * nightIntensity, dayColor, mixFactor);
+                        finalColor += specular;
+
+                        gl_FragColor = vec4(finalColor, 1.0);
+                    }
+                `
+            });
+
+            earthMesh = new THREE.Mesh(earthGeo, earthMat);
+            scene.add(earthMesh);
+
+            // D. The Clouds
+            loader.load(CONFIG.assets.clouds, (cloudTex) => {
+                const cloudGeo = new THREE.SphereGeometry(1.015, 64, 64);
+                const cloudMat = new THREE.MeshPhongMaterial({
+                    map: cloudTex,
+                    alphaMap: cloudTex,
+                    transparent: true,
+                    opacity: 0.9,
+                    side: THREE.DoubleSide,
+                    depthWrite: false, // Prevents Z-fighting and transparency sorting issues
+                    blending: THREE.AdditiveBlending
+                });
+                cloudsMesh = new THREE.Mesh(cloudGeo, cloudMat);
+                scene.add(cloudsMesh);
+            });
+
+            // Handle Resize
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+
+            // Rotations
+            if (earthMesh) {
+                earthMesh.rotation.y += CONFIG.rotationSpeedEarth;
+            }
+            if (cloudsMesh) {
+                cloudsMesh.rotation.y += CONFIG.rotationSpeedClouds;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Start Application
+        init();
+
+    </script>
+</body>
+</html>
