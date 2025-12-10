@@ -11,9 +11,75 @@
             position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
             color: white; font-family: sans-serif; pointer-events: none;
         }
+
+        /* Control Panel */
+        #controls-panel {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            background-color: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            font-family: sans-serif;
+            backdrop-filter: blur(5px);
+            z-index: 10;
+        }
+
+        .control-group {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+        }
+
+        button {
+            background: transparent;
+            border: 1px solid #FFD700;
+            color: #FFD700;
+            padding: 8px 12px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.3s ease;
+            font-weight: bold;
+        }
+
+        button:hover {
+            background: #FFD700;
+            color: #000;
+            box-shadow: 0 0 10px rgba(255, 215, 0, 0.5);
+        }
+
+        /* Responsive */
+        @media (max-width: 768px) {
+            #controls-panel {
+                bottom: 10px;
+                right: 10px;
+                left: 10px; /* Full width on mobile mostly */
+            }
+            .control-group {
+                flex-direction: column;
+            }
+        }
     </style>
 </head>
 <body>
+    <div id="controls-panel">
+        <div class="control-group">
+            <button id="btn-toggle-rotate">⏸️ Pause</button>
+        </div>
+        <div class="control-group">
+            <button id="btn-zoom-close">Close</button>
+            <button id="btn-zoom-default">Default</button>
+            <button id="btn-zoom-space">Space</button>
+        </div>
+        <div class="control-group">
+            <button id="btn-reset">Reset Camera</button>
+        </div>
+    </div>
+
     <div id="loading">Loading Assets...</div>
     <script type="importmap">
         {
@@ -40,6 +106,12 @@
                 clouds: './TextureMaps/2k_earth_clouds.jpg',
                 galaxy: './TextureMaps/2k_stars_milky_way.jpg'
             }
+        };
+
+        // --- State ---
+        const STATE = {
+            autoRotate: true,
+            targetCameraPos: null
         };
 
         // --- Globals ---
@@ -70,7 +142,7 @@
             controls.dampingFactor = 0.05;
             controls.enablePan = false;
             controls.minDistance = 1.5;
-            controls.maxDistance = 10;
+            controls.maxDistance = 80;
 
             // 5. Lighting (Helper lights + Sun for logic)
             // The shader handles the Earth lighting, but we add these for standard materials (clouds)
@@ -248,6 +320,54 @@
 
             // Handle Resize
             window.addEventListener('resize', onWindowResize, false);
+
+            // UI Event Listeners
+            setupUI();
+        }
+
+        function setupUI() {
+            // Auto-Rotate Toggle
+            const btnToggle = document.getElementById('btn-toggle-rotate');
+            btnToggle.addEventListener('click', () => {
+                STATE.autoRotate = !STATE.autoRotate;
+                updateRotateButton();
+            });
+
+            // Pause rotation on user interaction
+            controls.addEventListener('start', () => {
+                if (STATE.autoRotate) {
+                    STATE.autoRotate = false;
+                    updateRotateButton();
+                }
+            });
+
+            // Zoom Presets
+            document.getElementById('btn-zoom-close').addEventListener('click', () => setZoom(2.5));
+            document.getElementById('btn-zoom-default').addEventListener('click', () => setZoom(4.5));
+            document.getElementById('btn-zoom-space').addEventListener('click', () => setZoom(25));
+
+            // Reset Camera
+            document.getElementById('btn-reset').addEventListener('click', resetCamera);
+        }
+
+        function updateRotateButton() {
+            const btn = document.getElementById('btn-toggle-rotate');
+            btn.innerText = STATE.autoRotate ? '⏸️ Pause' : '▶️ Play';
+        }
+
+        function setZoom(distance) {
+            // Preserve current angle, set new distance
+            // Current direction from target (0,0,0) to camera
+            const direction = camera.position.clone().sub(controls.target).normalize();
+            const newPos = direction.multiplyScalar(distance).add(controls.target);
+            STATE.targetCameraPos = newPos;
+        }
+
+        function resetCamera() {
+            // Reset to initial position
+            STATE.targetCameraPos = new THREE.Vector3(0, 0, 4.5);
+            // Optionally reset target if pan was enabled (it's not, but good practice)
+            controls.target.set(0, 0, 0);
         }
 
         function onWindowResize() {
@@ -260,12 +380,25 @@
             requestAnimationFrame(animate);
             controls.update();
 
-            // Rotations
-            if (earthMesh) {
-                earthMesh.rotation.y += CONFIG.rotationSpeedEarth;
+            // Camera Animation (Lerp)
+            if (STATE.targetCameraPos) {
+                camera.position.lerp(STATE.targetCameraPos, 0.05);
+
+                // Stop animation when close enough
+                if (camera.position.distanceTo(STATE.targetCameraPos) < 0.05) {
+                    camera.position.copy(STATE.targetCameraPos);
+                    STATE.targetCameraPos = null;
+                }
             }
-            if (cloudsMesh) {
-                cloudsMesh.rotation.y += CONFIG.rotationSpeedClouds;
+
+            // Rotations
+            if (STATE.autoRotate) {
+                if (earthMesh) {
+                    earthMesh.rotation.y += CONFIG.rotationSpeedEarth;
+                }
+                if (cloudsMesh) {
+                    cloudsMesh.rotation.y += CONFIG.rotationSpeedClouds;
+                }
             }
 
             renderer.render(scene, camera);
